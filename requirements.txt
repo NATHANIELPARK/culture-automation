@@ -1,0 +1,2 @@
+opentrons==10.2.0
+pylabrobot==0.2.2
