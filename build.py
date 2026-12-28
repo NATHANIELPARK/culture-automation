@@ -167,6 +167,7 @@ def run_scenario(sc):
                 issue("warn", "dry", f"{key[0]} {key[1]}: 세포가 액체 없이 {dur:.0f}초 있었음 (가정 기준 {THR['dry_warn']}초 초과)", key)
 
     incub_s = 0.0
+    spin_end = [None]
     for w_, lv, code, txt in notes:           # 측정값으로 정한 계획 (실행 전에 정해짐)
         issue(lv, code, txt, ("plate1", w_))
     for e in runlog:
@@ -175,6 +176,7 @@ def run_scenario(sc):
             continue
         if text.startswith("@spin|"):
             _, wn_, resus, rec = text.split("|"); s_ = W("tubes", wn_); before = s_["susp"]
+            spin_end[0] = t + P.get("spin_remove_min", 8) * 60     # 원심분리 후 상층액을 버리는 시각(가정: 시작 8분 뒤)
             s_["susp"] = before * float(rec); s_["vol"] = float(resus); s_["comp"] = dict(media=float(resus), dpbs=0.0, tryple=0.0)
             issue("info", "spin", f"원심분리 후 재부유: 수거한 {before:.2e}개 중 {s_['susp']:.2e}개 회수(회수율 {float(rec):.0%} 가정), {float(resus) / 1000:.0f} mL에 {s_['susp'] / float(resus) * 1000:.2e} cells/mL. TrypLE는 상층액과 함께 제거")
             snap("note", "원심분리·재부유", "tubes", wn_); continue
@@ -232,6 +234,8 @@ def run_scenario(sc):
                     for k in s["comp"]:
                         mv = s["comp"][k] * f; s["comp"][k] -= mv; tip["comp"][k] += mv
                     mvc = s["susp"] * f; s["susp"] -= mvc; tip["cells"] += mvc
+                    if mvc > 0 and s["neutral_at"] is not None:
+                        tip["origin"] = key
                     s["vol"] -= got; tip["vol"] += got; tip["main"] = max(tip["comp"], key=tip["comp"].get)
                     other = {c for c in tip["contact"] if c[0] != name and c[0].startswith("plate") and name.startswith("plate")}
                     if other:
@@ -255,6 +259,8 @@ def run_scenario(sc):
                     for k in moved:
                         s["comp"][k] += moved[k]
                     s["vol"] += out; s["susp"] += mvc
+                    if mvc > 0 and tip.get("origin") and name in ("new_plate", "tubes") and wells[tip["origin"]].get("left_at") is None:
+                        wells[tip["origin"]]["left_at"] = t           # 이 well의 세포가 희석액을 떠난(또는 튜브로 옮겨진) 시각
                     if moved["tryple"] > 100 and s["attached"] and s["tryple_at"] is None:
                         s["tryple_at"] = t
                     if s["tryple_at"] is not None and s["neutral_at"] is None and moved["media"] > 500:
@@ -286,6 +292,17 @@ def run_scenario(sc):
             issue("warn", "spread", f"well마다 TrypLE 노출 시간이 다름: {min(ex) / 60:.1f}분 ~ {max(ex) / 60:.1f}분")
         if not incub_s:
             issue("info", "rt", "TrypLE 반응을 덱 위(실온)에서 기다림. 37°C가 필요하면 인큐베이터나 가열 모듈로 옮기는 단계가 있어야 함")
+    contact = None
+    cw = [s for s in wells.values() if s["tryple_s"] is not None]
+    if cw:
+        conc = P["tryple_ul"] / (P["tryple_ul"] + P["neutral_ul"])
+        full = [s["tryple_s"] for s in cw]
+        dil = [((spin_end[0] if spin_end[0] is not None else (s.get("left_at") or t)) - s["neutral_at"]) for s in cw]
+        tot = [a + b for a, b in zip(full, dil)]; idx = [a + conc * b for a, b in zip(full, dil)]
+        mm = lambda xs: [round(min(xs) / 60, 1), round(max(xs) / 60, 1)]
+        contact = dict(full=mm(full), dil=mm(dil), total=mm(tot), index=mm(idx), conc=round(conc * 100))
+        after = "원심분리로 제거" if spin_end[0] is not None else f"파종 뒤에도 새 well에 약 {round(100 * P['seed_ul'] * conc / (P['seed_media_ul'] + P['seed_ul']), 1)}% 남음(다음 배지 교체까지)"
+        issue("info", "contact", f"TrypLE가 든 용액에 세포가 있던 시간: 원액 {contact['full'][0]}~{contact['full'][1]}분 + {contact['conc']}% 희석액 {contact['dil'][0]}~{contact['dil'][1]}분 = 합계 {contact['total'][0]}~{contact['total'][1]}분. 농도×시간으로 원액에 환산하면 {contact['index'][0]}~{contact['index'][1]}분(참고 지표, 세포 반응을 검증한 값 아님). {after}")
     seeds = []
     for key, s in wells.items():
         if key[0] == "new_plate" and s["susp"] > 0:
@@ -297,7 +314,7 @@ def run_scenario(sc):
     for i in issues:
         i["t"] = min(i["t"], math.floor(t))
     summary = dict(dur=math.ceil(t), tips=tips_used, n_events=len(events), media_left=round(stock[("media", "A1")]), waste=round(stock[("waste", "A1")]),
-                   dry_max=round(max([s["dry_max"] for s in wells.values()] or [0])), tryple=[round(x) for x in ex], seeds=seeds,
+                   dry_max=round(max([s["dry_max"] for s in wells.values()] or [0])), tryple=[round(x) for x in ex], seeds=seeds, contact=contact,
                    tr_times=[[k[1], round(s["tryple_at"], 1), round(s["neutral_at"], 1)] for k, s in wells.items() if s["tryple_at"] is not None and s["neutral_at"] is not None],
                    bad=sum(i["level"] == "bad" for i in issues), warn=sum(i["level"] == "warn" for i in issues))
     return dict(id=sc["id"], title=sc["title"], params={k: v for k, v in P.items() if k not in ("id", "title")}, labware=list(lab.values()), events=events, issues=issues, summary=summary, failed=False, code=src)
