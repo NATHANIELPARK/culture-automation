@@ -26,6 +26,11 @@ SCENARIOS = [
     dict(id="ps_naive", title="계대 · 6 well · 팁 하나로 전부, 한꺼번에 TrypLE", mode="passage", n_plates=1, order="batch", tips="shared"),
     dict(id="ps_batch", title="계대 · 6 well · 팁 분리, 한꺼번에 TrypLE", mode="passage", n_plates=1, order="batch"),
     dict(id="ps_well", title="계대 · 6 well · 팁 분리, well 하나씩 끝까지", mode="passage", n_plates=1, order="well"),
+    dict(id="ps_paced", title="계대 · 6 well · 넣은 간격 그대로 중화 (노출 시간 맞추기)", mode="passage", n_plates=1, order="paced"),
+    dict(id="ps_spin", title="계대 · 원심분리 방식 (로봇 수확 → 사람이 원심분리·계수 → 로봇 파종)", mode="passage_spin", n_plates=1, order="well",
+         tryple_incub_min=5, resus_ul=6000, spin_recovery=0.9, spin_min=15),
+    dict(id="ps_spin_paced", title="계대 · 원심분리 방식 · 노출 시간 맞추기 (인큐베이터 시간과 중화 간격 보정)", mode="passage_spin", n_plates=1, order="well",
+         tryple_incub_min=5, resus_ul=6000, spin_recovery=0.9, spin_min=15, pace=True),
     dict(id="ps_meas", title="계대 · 측정값으로 판단 + 분석 시료 채취", mode="passage", n_plates=1, order="well", sample_ul=1000,
          measure=dict(qc_images=dict(A1="94Kx40_good.png", A2="80x40_bad.png", A3="83Ex40_bad.png", B1="96Bx40_good.png", B2="100Bx40_bad.png", B3="84Qx40_bad.png"), detach=dict(), count=dict())),
     dict(id="ps_meas_hard", title="계대 · 측정값으로 판단 (박리 지연, 생존율 미달)", mode="passage", n_plates=1, order="well",
@@ -79,6 +84,9 @@ def plan_from_measurements(P):
 def run_scenario(sc):
     P = {**BASE, **sc}
     notes, qc = [], None
+    if P["mode"] == "passage_spin":            # 재부유 농도(예상)로 파종 부피 계산. 실제로는 cell counting 값으로 계산한다
+        conc = CELLS_PER_CM2_D7 * AREA6 * P["n_wells"] * P["spin_recovery"] / (P["resus_ul"] / 1000)
+        P = {**P, "seed_ul": round(TARGET_DENS * AREA6 / conc * 1000)}
     if P.get("measure"):
         add, notes, qc = plan_from_measurements(P)
         P = {**P, **add}
@@ -158,12 +166,18 @@ def run_scenario(sc):
             elif dur > THR["dry_warn"]:
                 issue("warn", "dry", f"{key[0]} {key[1]}: 세포가 액체 없이 {dur:.0f}초 있었음 (가정 기준 {THR['dry_warn']}초 초과)", key)
 
+    incub_s = 0.0
     for w_, lv, code, txt in notes:           # 측정값으로 정한 계획 (실행 전에 정해짐)
         issue(lv, code, txt, ("plate1", w_))
     for e in runlog:
         pl = e["payload"]; text = pl.get("text", "")
         if e["level"] != 0 and not (text.startswith("Dropping tip") and getattr(run_scenario, "_returning", False)):
             continue
+        if text.startswith("@spin|"):
+            _, wn_, resus, rec = text.split("|"); s_ = W("tubes", wn_); before = s_["susp"]
+            s_["susp"] = before * float(rec); s_["vol"] = float(resus); s_["comp"] = dict(media=float(resus), dpbs=0.0, tryple=0.0)
+            issue("info", "spin", f"원심분리 후 재부유: 수거한 {before:.2e}개 중 {s_['susp']:.2e}개 회수(회수율 {float(rec):.0%} 가정), {float(resus) / 1000:.0f} mL에 {s_['susp'] / float(resus) * 1000:.2e} cells/mL. TrypLE는 상층액과 함께 제거")
+            snap("note", "원심분리·재부유", "tubes", wn_); continue
         if text.startswith("@phase|"):
             _, a, b = text.split("|"); phase[0] = a + (" · " + b if b not in ("all",) else ""); snap("phase", phase[0]); continue
         if text.startswith("Picking up tip"):
@@ -191,6 +205,8 @@ def run_scenario(sc):
         if text.startswith("Delaying"):
             dur = float(pl.get("minutes", 0)) * 60 + float(pl.get("seconds", 0))
             wl = text.split("@wait|")[1] if "@wait|" in text else (pl.get("msg") or "").replace("@wait|", "") or "TrypLE 반응"
+            if "인큐베이터" in wl:
+                incub_s += dur
             snap("wait", f"기다림 {dur / 60:.1f}분 ({wl})", extra=dict(dur=dur)); t += dur; snap("waitend", "기다림 끝"); continue
         if text.startswith("Aspirating") or text.startswith("Dispensing"):
             loc = pl["location"]; w = well_of(loc); name = reg(w); wn = w.well_name; key = (name, wn)
@@ -257,17 +273,19 @@ def run_scenario(sc):
         if s["dry_since"] is not None:
             dur = t - s["dry_since"]; s["dry_max"] = max(s["dry_max"], dur)
             issue("bad", "dry", f"{key[0]} {key[1]}: 끝날 때까지 액체 없이 {dur:.0f}초 (다시 채워지지 않음)", key)
-    if t > THR["out_bad"]:
-        issue("bad", "out", f"plate가 인큐베이터 밖에 {t / 60:.0f}분 있음 (가정 기준 {THR['out_bad'] // 60}분 초과). 덱 위는 실온·CO₂ 없음")
-    elif t > THR["out_warn"]:
-        issue("warn", "out", f"plate가 인큐베이터 밖에 {t / 60:.0f}분 있음 (가정 기준 {THR['out_warn'] // 60}분 초과)")
-    temp_end = ENVP["deck"] + (ENVP["temp"] - ENVP["deck"]) * math.exp(-t / 60 / ENVP["tau_min"])
-    issue("info", "env", f"사람 iPSC 기준은 {ENVP['temp']:.0f} °C · CO₂ {ENVP['co2']:.0f}%. 덱({ENVP['deck']:.0f} °C, CO₂ 공급 없음)에 {t / 60:.0f}분 있으면 배지 온도는 약 {temp_end:.0f} °C까지 내려가고 pH는 올라감 (식는 속도는 가정: 시간 상수 {ENVP['tau_min']}분)")
+    out_s = t - incub_s                        # 인큐베이터에 넣어 둔 시간은 뺀다
+    if out_s > THR["out_bad"]:
+        issue("bad", "out", f"세포가 인큐베이터 밖에 {out_s / 60:.0f}분 있음 (가정 기준 {THR['out_bad'] // 60}분 초과). 덱 위는 실온·CO₂ 없음")
+    elif out_s > THR["out_warn"]:
+        issue("warn", "out", f"세포가 인큐베이터 밖에 {out_s / 60:.0f}분 있음 (가정 기준 {THR['out_warn'] // 60}분 초과)")
+    temp_end = ENVP["deck"] + (ENVP["temp"] - ENVP["deck"]) * math.exp(-out_s / 60 / ENVP["tau_min"])
+    issue("info", "env", f"사람 iPSC 기준은 {ENVP['temp']:.0f} °C · CO₂ {ENVP['co2']:.0f}%. 덱({ENVP['deck']:.0f} °C, CO₂ 공급 없음)에 {out_s / 60:.0f}분 있으면 배지 온도는 약 {temp_end:.0f} °C까지 내려가고 pH는 올라감 (식는 속도는 가정: 시간 상수 {ENVP['tau_min']}분)")
     ex = [s["tryple_s"] for s in wells.values() if s["tryple_s"]]
     if ex:
         if max(ex) - min(ex) > THR["tryple_spread_warn"]:
             issue("warn", "spread", f"well마다 TrypLE 노출 시간이 다름: {min(ex) / 60:.1f}분 ~ {max(ex) / 60:.1f}분")
-        issue("info", "rt", "TrypLE 반응을 덱 위(실온)에서 기다림. 37°C가 필요하면 인큐베이터나 가열 모듈로 옮기는 단계가 있어야 함")
+        if not incub_s:
+            issue("info", "rt", "TrypLE 반응을 덱 위(실온)에서 기다림. 37°C가 필요하면 인큐베이터나 가열 모듈로 옮기는 단계가 있어야 함")
     seeds = []
     for key, s in wells.items():
         if key[0] == "new_plate" and s["susp"] > 0:
@@ -275,11 +293,12 @@ def run_scenario(sc):
             seeds.append(dict(w=key[1], cells=round(s["susp"]), dens=round(dens), tryple_pct=round(carry * 100, 1)))
     if seeds:
         ds = [x["dens"] for x in seeds]
-        issue("info", "seed", f"예상 파종 밀도 {min(ds):,} ~ {max(ds):,} cells/cm² (가정: 세포가 전부 떨어지고 고르게 섞임). TrypLE 잔량 {max(x['tryple_pct'] for x in seeds)}% (원심분리 없이 희석)")
+        issue("info", "seed", f"예상 파종 밀도 {min(ds):,} ~ {max(ds):,} cells/cm² (가정: 세포가 전부 떨어지고 고르게 섞임). TrypLE 잔량 {max(x['tryple_pct'] for x in seeds)}% ({'원심분리로 제거' if P['mode'] == 'passage_spin' else '원심분리 없이 희석'})")
     for i in issues:
         i["t"] = min(i["t"], math.floor(t))
     summary = dict(dur=math.ceil(t), tips=tips_used, n_events=len(events), media_left=round(stock[("media", "A1")]), waste=round(stock[("waste", "A1")]),
                    dry_max=round(max([s["dry_max"] for s in wells.values()] or [0])), tryple=[round(x) for x in ex], seeds=seeds,
+                   tr_times=[[k[1], round(s["tryple_at"], 1), round(s["neutral_at"], 1)] for k, s in wells.items() if s["tryple_at"] is not None and s["neutral_at"] is not None],
                    bad=sum(i["level"] == "bad" for i in issues), warn=sum(i["level"] == "warn" for i in issues))
     return dict(id=sc["id"], title=sc["title"], params={k: v for k, v in P.items() if k not in ("id", "title")}, labware=list(lab.values()), events=events, issues=issues, summary=summary, failed=False, code=src)
 
@@ -288,6 +307,18 @@ if __name__ == "__main__":
     out = []
     for sc in SCENARIOS:
         run_scenario._parked, run_scenario._returning = {}, False
+        if sc.get("order") == "paced" or sc.get("pace"):
+            # 1차 실행으로 well별 TrypLE 투입·중화 시각을 얻고, 노출이 목표와 같아지도록 대기 시간을 계산해 다시 돌린다.
+            # 실제 기기에서는 물로 한 번 돌려 잰 시각으로 같은 계산을 한다.
+            r0 = run_scenario(sc); T = {**BASE, **sc}["tryple_min"] * 60
+            need = [a + T - n for _, a, n in r0["summary"]["tr_times"]]          # well i가 중화되기 전까지 더 기다려야 하는 시간
+            if sc.get("pace") and min(need) < 0:                                 # 인큐베이터 시간을 줄여야 맞는 경우
+                cut = -min(need); sc = {**sc, "tryple_incub_min": round(max(0.5, sc["tryple_incub_min"] - cut / 60), 2)}; need = [x + cut for x in need]
+            gaps, acc = [], 0.0
+            for g in need:
+                gaps.append(round(max(0.0, g - acc), 1)); acc += gaps[-1]
+            sc = {**sc, "pace_gap_s": gaps}
+            run_scenario._parked, run_scenario._returning = {}, False
         try:
             r = run_scenario(sc)
         except Exception:

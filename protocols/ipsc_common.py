@@ -16,7 +16,7 @@ WELLS = ["A1", "A2", "A3", "B1", "B2", "B3"]
 def run(p: protocol_api.ProtocolContext):
     P = PARAMS
     plates = [p.load_labware("corning_6_wellplate_16.8ml_flat", SRC_SLOTS[i], label=f"plate{i + 1}") for i in range(P["n_plates"])]
-    new_plate = p.load_labware("corning_6_wellplate_16.8ml_flat", "B1", label="new_plate") if P["mode"] == "passage" else None
+    new_plate = p.load_labware("corning_6_wellplate_16.8ml_flat", "B1", label="new_plate") if P["mode"] in ("passage", "passage_spin") else None
     media = p.load_labware("nest_1_reservoir_290ml", "B2", label="media")["A1"]
     waste = p.load_labware("nest_1_reservoir_290ml", "B3", label="waste")["A1"]
     sample_rack = p.load_labware("opentrons_24_tuberack_nest_1.5ml_snapcap", "A1", label="samples") if P.get("sample_ul") else None   # 분석 시료(qPCR용) 튜브
@@ -158,10 +158,11 @@ def run(p: protocol_api.ProtocolContext):
                     p.delay(minutes=d["extend_min"], msg="@wait|TrypLE 연장")
             return d["action"] == "proceed"
 
-        def harvest_and_seed(w, dest, ok=True):
-            p.comment(f"@phase|배지로 중화|{w}")
+        def harvest_and_seed(w, dest, ok=True, neutralized=False):
             pip.pick_up_tip()
-            add(media, src[w], P["neutral_ul"])
+            if not neutralized:
+                p.comment(f"@phase|배지로 중화|{w}")
+                add(media, src[w], P["neutral_ul"])
             seed_ul = P.get("seed_ul_by_well", {}).get(w, P["seed_ul"])
             if not ok:                         # 박리 기준 미달로 보류: TrypLE에 두지 않도록 중화까지만 하고 사람에게 넘김
                 p.comment(f"@phase|보류: 중화만 하고 멈춤|{w}")
@@ -192,9 +193,96 @@ def run(p: protocol_api.ProtocolContext):
             p.delay(minutes=P["tryple_min"], msg="@wait|TrypLE 반응")
             for i, w in enumerate(wells):
                 harvest_and_seed(w, WELLS[i])
+        elif P["order"] == "paced":            # TrypLE를 넣은 간격 그대로 중화한다 → 모든 well의 노출 시간이 같아진다
+            for w in wells:                    # 1) 세척을 먼저 끝낸다. 두 번째 DPBS는 넣어 둔다(well이 마르지 않게)
+                p.comment(f"@phase|배지 제거|{w}")
+                use("dirty"); remove(src[w], P["media_ul"])
+                p.comment(f"@phase|DPBS 세척 1/2|{w}")
+                use("clean"); add(dpbs, src[w], P["dpbs_ul"])
+                use("dirty"); remove(src[w], P["dpbs_ul"])
+                p.comment(f"@phase|DPBS 세척 2/2 (넣어 둠)|{w}")
+                use("clean"); add(dpbs, src[w], P["dpbs_ul"])
+            for w in wells:                    # 2) DPBS를 빼고 바로 TrypLE. 이 간격이 노출 시간의 기준이 된다
+                p.comment(f"@phase|DPBS 제거 후 TrypLE|{w}")
+                use("dirty"); remove(src[w], P["dpbs_ul"])
+                use("clean"); add(tryple, src[w], P["tryple_ul"])
+            done()
+            gaps = P.get("pace_gap_s") or [0] * len(wells)   # 중화 전 대기(초). 시뮬레이터가 계산해 넣는다. 실제 기기에서는 물로 돌려 잰 시간으로 다시 맞춘다
+            pip.pick_up_tip()                  # 중화용 팁 하나: well 속 액체에 닿지 않는 높이에서 분주
+            for i, w in enumerate(wells):
+                if gaps[i] > 0:
+                    p.delay(seconds=gaps[i], msg="@wait|TrypLE 반응" if i == 0 else "@wait|간격 맞추기")
+                p.comment(f"@phase|배지로 중화|{w}")
+                add(media, src[w], P["neutral_ul"])
+            pip.drop_tip()
+            for i, w in enumerate(wells):
+                harvest_and_seed(w, WELLS[i], neutralized=True)
         else:                                  # well 하나씩 끝까지
             for i, w in enumerate(wells):
                 wash_and_tryple(w)
                 ok = wait_tryple(w)
                 harvest_and_seed(w, WELLS[i], ok)
     p.comment("@phase|끝|all")
+
+    # ---------------- passage with centrifugation ----------------
+    # 수확(로봇) → 원심분리·재부유·cell counting(사람) → 파종(로봇). 실제 Flex에서는 파종 부피를 세포 농도로 계산해야 하므로
+    # 수확과 파종이 서로 다른 실행이 된다. 여기서는 예상 농도로 계산한 파종 부피를 PARAMS로 받아 이어서 돈다.
+    if P["mode"] == "passage_spin":
+        src = plates[0]
+        wells = P.get("wells") or WELLS[: P["n_wells"]]
+        tube = p.load_labware("opentrons_10_tuberack_falcon_4x50ml_6x15ml_conical", "A1", label="tubes")["A1"]   # 15 mL 수거 튜브
+        dpbs_tip, tryple_tip = racks[1].wells()[0], racks[1].wells()[1]      # 시약 전용 팁: well 속 액체에 닿지 않음
+
+        def swap(tipwell):
+            if pip.has_tip:
+                pip.return_tip()
+            pip.pick_up_tip(tipwell)
+
+        for i, w in enumerate(wells):          # 1) well 하나씩: 배지를 빼고 바로 DPBS
+            p.comment(f"@phase|배지 제거 후 바로 DPBS|{w}")
+            swap(racks[1].wells()[i + 2]); remove(src[w], P["media_ul"])
+            swap(dpbs_tip); add(dpbs, src[w], P["dpbs_ul"])
+        for i, w in enumerate(wells):          # 2) well 하나씩: DPBS를 빼고 바로 TrypLE
+            p.comment(f"@phase|DPBS 제거 후 바로 TrypLE|{w}")
+            swap(racks[1].wells()[i + 2]); remove(src[w], P["dpbs_ul"])
+            swap(tryple_tip); add(tryple, src[w], P["tryple_ul"])
+        pip.return_tip()
+        p.delay(minutes=P["tryple_incub_min"], msg="@wait|TrypLE 반응 (plate는 인큐베이터에)")
+        p.comment("@phase|모든 well에 먼저 배지를 넣어 묽히기|all")   # 3) 수거가 well마다 오래 걸리므로 중화를 먼저 끝낸다
+        gaps = P.get("pace_gap_s") or [0] * len(wells)   # TrypLE를 넣은 간격 그대로 중화하기 위한 대기(초). 시뮬레이터가 계산
+        pip.pick_up_tip()
+        for i, w in enumerate(wells):
+            if gaps[i] > 0:
+                p.delay(seconds=gaps[i], msg="@wait|간격 맞추기")
+            add(media, src[w], P["neutral_ul"])
+        pip.drop_tip()
+        for w in wells:                        # 4) well 하나씩 풀어서 튜브로
+            p.comment(f"@phase|풀어서 튜브로 수거|{w}")
+            pip.pick_up_tip()
+            for _ in range(P["mix_n"]):
+                pip.aspirate(800, src[w].bottom(1.0), rate=0.5)
+                pip.dispense(800, src[w].bottom(3.0), rate=0.5)
+            left = P["tryple_ul"] + P["neutral_ul"]
+            while left > 0:
+                v = min(1000, left)
+                pip.aspirate(v, src[w].bottom(1.0), rate=0.5)
+                pip.dispense(v, tube.top(-10), rate=GENTLE)
+                left -= v
+            pip.drop_tip()
+        p.comment(f"@spin|A1|{P['resus_ul']}|{P['spin_recovery']}")
+        p.delay(minutes=P["spin_min"], msg="@wait|원심분리 → 상층액 제거 → 재부유 → cell counting (사람)")
+        p.comment("@phase|새 plate에 배지 분주|new_plate")           # 5) 파종
+        pip.pick_up_tip()
+        for w in wells:
+            add(media, new_plate[w], P["seed_media_ul"] - P["seed_ul"])
+        pip.drop_tip()
+        p.comment("@phase|세포 현탁액 파종|new_plate")
+        pip.pick_up_tip()
+        for _ in range(3):
+            pip.aspirate(800, tube.bottom(5.0), rate=0.5)
+            pip.dispense(800, tube.bottom(15.0), rate=0.5)
+        for w in wells:
+            pip.aspirate(P["seed_ul"], tube.bottom(5.0), rate=0.5)
+            pip.dispense(P["seed_ul"], new_plate[w].top(-3), rate=GENTLE)
+        pip.drop_tip()
+        p.comment("@phase|끝: 새 plate를 인큐베이터로|all")
