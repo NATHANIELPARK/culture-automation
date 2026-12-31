@@ -12,7 +12,7 @@ HERE = pathlib.Path(__file__).parent
 COMMON = (HERE / "protocols/ipsc_common.py").read_text(encoding="utf-8")
 FLOW = 716.0                                  # flex_1channel_1000 기본 유속 µL/s
 ENVP = dict(temp=37.0, co2=5.0, deck=22.0, tau_min=10)   # 사람 iPSC 배양 기준. tau_min(식는 속도)은 가정
-THR = dict(dry_warn=60, dry_bad=180, out_warn=15 * 60, out_bad=30 * 60, shear_flow=250, tryple_over_warn=60, tryple_over_bad=300, tryple_spread_warn=60, carry_warn=0.25)
+THR = dict(dil_bad=600, dry_warn=60, dry_bad=180, out_warn=15 * 60, out_bad=30 * 60, shear_flow=250, tryple_over_warn=60, tryple_over_bad=300, tryple_spread_warn=60, carry_warn=0.25)
 AREA6 = 9.5                                   # 6-well 한 칸 면적 cm²
 CELLS_PER_CM2_D7 = 8.0e6 / 55.0               # 가정(배양 경험값): 100 mm dish에서 D7 약 8.0e6
 
@@ -298,9 +298,12 @@ def run_scenario(sc):
         conc = P["tryple_ul"] / (P["tryple_ul"] + P["neutral_ul"])
         full = [s["tryple_s"] for s in cw]
         dil = [((spin_end[0] if spin_end[0] is not None else (s.get("left_at") or t)) - s["neutral_at"]) for s in cw]
+        dilc = [((s.get("left_at") or t) - s["neutral_at"]) for s in cw]      # 묽힌 뒤 well을 떠날 때까지(파종 또는 튜브로 수거)
         tot = [a + b for a, b in zip(full, dil)]; idx = [a + conc * b for a, b in zip(full, dil)]
         mm = lambda xs: [round(min(xs) / 60, 1), round(max(xs) / 60, 1)]
-        contact = dict(full=mm(full), dil=mm(dil), total=mm(tot), index=mm(idx), conc=round(conc * 100))
+        contact = dict(full=mm(full), dil=mm(dil), collect=mm(dilc), total=mm(tot), index=mm(idx), conc=round(conc * 100))
+        if max(dilc) > THR["dil_bad"]:
+            issue("bad", "dil", f"묽힌 뒤 well을 떠날 때까지 최대 {max(dilc) / 60:.1f}분 (실무 기준 {THR['dil_bad'] // 60}분 초과)")
         after = "원심분리로 제거" if spin_end[0] is not None else f"파종 뒤에도 새 well에 약 {round(100 * P['seed_ul'] * conc / (P['seed_media_ul'] + P['seed_ul']), 1)}% 남음(다음 배지 교체까지)"
         issue("info", "contact", f"TrypLE가 든 용액에 세포가 있던 시간: 원액 {contact['full'][0]}~{contact['full'][1]}분 + {contact['conc']}% 희석액 {contact['dil'][0]}~{contact['dil'][1]}분 = 합계 {contact['total'][0]}~{contact['total'][1]}분. 농도×시간으로 원액에 환산하면 {contact['index'][0]}~{contact['index'][1]}분(참고 지표, 세포 반응을 검증한 값 아님). {after}")
     seeds = []
