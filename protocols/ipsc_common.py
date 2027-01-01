@@ -16,7 +16,7 @@ WELLS = ["A1", "A2", "A3", "B1", "B2", "B3"]
 def run(p: protocol_api.ProtocolContext):
     P = PARAMS
     plates = [p.load_labware("corning_6_wellplate_16.8ml_flat", SRC_SLOTS[i], label=f"plate{i + 1}") for i in range(P["n_plates"])]
-    new_plate = p.load_labware("corning_6_wellplate_16.8ml_flat", "B1", label="new_plate") if P["mode"] in ("passage", "passage_spin") else None
+    new_plate = p.load_labware("corning_6_wellplate_16.8ml_flat", "B1", label="new_plate") if P["mode"] in ("passage", "passage_spin", "passage_cluster") else None
     media = p.load_labware("nest_1_reservoir_290ml", "B2", label="media")["A1"]
     waste = p.load_labware("nest_1_reservoir_290ml", "B3", label="waste")["A1"]
     sample_rack = p.load_labware("opentrons_24_tuberack_nest_1.5ml_snapcap", "A1", label="samples") if P.get("sample_ul") else None   # 분석 시료(qPCR용) 튜브
@@ -312,5 +312,63 @@ def run(p: protocol_api.ProtocolContext):
         for w in wells:
             pip.aspirate(P["seed_ul"], tube.bottom(5.0), rate=0.5)
             pip.dispense(P["seed_ul"], new_plate[w].top(-3), rate=GENTLE)
+        pip.drop_tip()
+        p.comment("@phase|끝: 새 plate를 인큐베이터로|all")
+
+    # ---------------- cluster passage (EDTA, 원심분리 없음) ----------------
+    # Beers et al. 2012 (Nat Protoc) 순서: 배지 제거 → EDTA 헹굼(바로 제거) → EDTA 2~5분(실온) → EDTA 제거 → 배지로 씻어 내려 바로 새 plate로.
+    # 효소가 아니라서 중화·원심분리·계수가 없고, 비율로 나눈다. 덩어리가 다시 붙기 전에 옮겨야 한다.
+    if P["mode"] == "passage_cluster":
+        src = plates[0]
+        wells = P.get("wells") or WELLS[: P["n_wells"]]
+        g = P.get("group") or len(wells)
+        R = P.get("harvest_rate", 0.7)         # 보통 손 pipetting 속도 가정: 716 µL/s × 0.7 ≈ 500 µL/s
+        edta = tryple                          # 같은 시약 자리(A12)에 EDTA 0.5 mM
+        edta_tip = racks[1].wells()[0]         # EDTA 전용 팁: well 속 액체에 닿지 않음
+
+        def swap(tipwell):
+            if pip.has_tip:
+                pip.return_tip()
+            pip.pick_up_tip(tipwell)
+
+        p.comment("@phase|새 plate에 배지 분주|new_plate")
+        pip.pick_up_tip()
+        for w in wells:
+            add(media, new_plate[w], P["seed_media_ul"] - P["seed_ul"])
+        pip.drop_tip()
+        for k in range(0, len(wells), g):
+            grp = wells[k:k + g]
+            for i, w in enumerate(grp):
+                wt = racks[1].wells()[wells.index(w) + 1]      # 폐액 팁은 well마다 하나
+                p.comment(f"@phase|배지 제거 후 EDTA 헹굼|{w}")
+                swap(wt); remove(src[w], P["media_ul"])
+                swap(edta_tip); add(edta, src[w], P["tryple_ul"])
+                swap(wt); remove(src[w], P["tryple_ul"])
+                p.comment(f"@phase|EDTA 넣고 두기|{w}")
+                swap(edta_tip); add(edta, src[w], P["tryple_ul"])
+                if P.get("dis_pad_s") and i < len(grp) - 1:
+                    p.delay(seconds=P["dis_pad_s"], msg="@wait|간격 맞추기")
+            pip.return_tip()
+            if P.get("edta_wait_s"):
+                p.delay(seconds=P["edta_wait_s"], msg="@wait|EDTA 반응 (덱 위, 실온)")
+            for i, w in enumerate(grp):
+                if i > 0 and P.get("har_pad_s"):
+                    p.delay(seconds=P["har_pad_s"], msg="@wait|간격 맞추기")
+                p.comment(f"@phase|EDTA 제거 → 배지로 씻어 내려 새 plate로|{w}")
+                pip.pick_up_tip(racks[1].wells()[wells.index(w) + 1]); remove(src[w], P["tryple_ul"]); pip.drop_tip()
+                pip.pick_up_tip()
+                left = P["neutral_ul"]
+                while left > 0:
+                    v = min(1000, left)
+                    pip.aspirate(v, media.bottom(2.0), rate=R)
+                    pip.dispense(v, src[w].top(-3), rate=R)
+                    left -= v
+                for _ in range(P["mix_n"]):    # 덩어리를 깨지 않게 횟수를 적게
+                    pip.aspirate(800, src[w].bottom(1.0), rate=R)
+                    pip.dispense(800, src[w].bottom(3.0), rate=R)
+                pip.aspirate(P["seed_ul"], src[w].bottom(1.5), rate=R)
+                pip.dispense(P["seed_ul"], new_plate[w].top(-3), rate=GENTLE)
+                pip.drop_tip()
+        pip.pick_up_tip(edta_tip)
         pip.drop_tip()
         p.comment("@phase|끝: 새 plate를 인큐베이터로|all")

@@ -12,7 +12,7 @@ HERE = pathlib.Path(__file__).parent
 COMMON = (HERE / "protocols/ipsc_common.py").read_text(encoding="utf-8")
 FLOW = 716.0                                  # flex_1channel_1000 기본 유속 µL/s
 ENVP = dict(temp=37.0, co2=5.0, deck=22.0, tau_min=10)   # 사람 iPSC 배양 기준. tau_min(식는 속도)은 가정
-THR = dict(dil_bad=600, dry_warn=60, dry_bad=180, out_warn=15 * 60, out_bad=30 * 60, shear_flow=250, tryple_over_warn=60, tryple_over_bad=300, tryple_spread_warn=60, carry_warn=0.25)
+THR = dict(dil_bad=600, dry_warn=60, dry_bad=180, out_warn=15 * 60, out_bad=30 * 60, shear_flow=250, replate_warn=120, tryple_over_warn=60, tryple_over_bad=300, tryple_spread_warn=60, carry_warn=0.25)
 AREA6 = 9.5                                   # 6-well 한 칸 면적 cm²
 CELLS_PER_CM2_D7 = 8.0e6 / 55.0               # 가정(배양 경험값): 100 mm dish에서 D7 약 8.0e6
 
@@ -35,6 +35,10 @@ SCENARIOS = [
          tryple_incub_min=5, resus_ul=6000, spin_recovery=0.9, spin_min=15, pace=True, harvest="seq"),
     dict(id="ps_spin_seq3", title="계대 · 원심분리 방식 · well마다 묽히고 바로 수거 · 3 well 한 묶음", mode="passage_spin", n_plates=1, order="well", n_wells=3,
          tryple_incub_min=5, resus_ul=3000, spin_recovery=0.9, spin_min=15, pace=True, harvest="seq"),
+    dict(id="pc_6", title="cluster 계대 (EDTA, 원심분리 없음) · 6 well 한 번에", mode="passage_cluster", n_plates=1, order="well", dissoc_name="EDTA",
+         tryple_ul=1000, neutral_ul=2000, seed_ul=333, mix_n=2, tryple_min=4, dissoc_window=[2, 5], dissoc_stock_ml=14),
+    dict(id="pc_3", title="cluster 계대 (EDTA, 원심분리 없음) · 3 well씩 두 번", mode="passage_cluster", n_plates=1, order="well", dissoc_name="EDTA", group=3,
+         tryple_ul=1000, neutral_ul=2000, seed_ul=333, mix_n=2, tryple_min=4, dissoc_window=[2, 5], dissoc_stock_ml=14),
     dict(id="ps_meas", title="계대 · 측정값으로 판단 + 분석 시료 채취", mode="passage", n_plates=1, order="well", sample_ul=1000,
          measure=dict(qc_images=dict(A1="94Kx40_good.png", A2="80x40_bad.png", A3="83Ex40_bad.png", B1="96Bx40_good.png", B2="100Bx40_bad.png", B3="84Qx40_bad.png"), detach=dict(), count=dict())),
     dict(id="ps_meas_hard", title="계대 · 측정값으로 판단 (박리 지연, 생존율 미달)", mode="passage", n_plates=1, order="well",
@@ -87,6 +91,7 @@ def plan_from_measurements(P):
 
 def run_scenario(sc):
     P = {**BASE, **sc}
+    DN, CL = P.get("dissoc_name", "TrypLE"), P["mode"] == "passage_cluster"
     notes, qc = [], None
     if P["mode"] == "passage_spin":            # 재부유 농도(예상)로 파종 부피 계산. 실제로는 cell counting 값으로 계산한다
         conc = CELLS_PER_CM2_D7 * AREA6 * P["n_wells"] * P["spin_recovery"] / (P["resus_ul"] / 1000)
@@ -108,7 +113,7 @@ def run_scenario(sc):
     # ---------- 상태 ----------
     lab = {}                                   # 이름 -> 그리기용 정보
     wells = {}                                 # (labware, well) -> 상태
-    stock = {("media", "A1"): P["media_stock_ml"] * 1000.0, ("reagents", "A1"): 14000.0, ("reagents", "A12"): 10000.0, ("waste", "A1"): 0.0}
+    stock = {("media", "A1"): P["media_stock_ml"] * 1000.0, ("reagents", "A1"): 14000.0, ("reagents", "A12"): P.get("dissoc_stock_ml", 10) * 1000.0, ("waste", "A1"): 0.0}
     kind_of = {("media", "A1"): "media", ("reagents", "A1"): "dpbs", ("reagents", "A12"): "tryple"}
     t, pos = 0.0, (350.0, 350.0)
     tip = None
@@ -270,10 +275,15 @@ def run_scenario(sc):
                     if s["tryple_at"] is not None and s["neutral_at"] is None and moved["media"] > 500:
                         s["neutral_at"] = t; s["tryple_s"] = t - s["tryple_at"]; s["attached"] = False; s["susp"] += s["cells"]; s["cells"] = 0.0
                         over = s["tryple_s"] - P["tryple_min"] * 60
+                        if CL:                                   # cluster 계대: 목표가 아니라 허용 창(2~5분)으로 본다
+                            lo, hi = P["dissoc_window"]
+                            if not lo * 60 <= s["tryple_s"] <= hi * 60:
+                                issue("warn", "tryple", f"{name} {wn}: {DN}에 {s['tryple_s'] / 60:.1f}분 (프로토콜 창 {lo}~{hi}분 밖. 길면 덩어리가 작아짐)", key)
+                            over = 0
                         if over > THR["tryple_over_bad"]:
-                            issue("bad", "tryple", f"{name} {wn}: TrypLE에 {s['tryple_s'] / 60:.1f}분 노출 (목표 {P['tryple_min']}분보다 {over / 60:.1f}분 초과)", key)
+                            issue("bad", "tryple", f"{name} {wn}: {DN}에 {s['tryple_s'] / 60:.1f}분 노출 (목표 {P['tryple_min']}분보다 {over / 60:.1f}분 초과)", key)
                         elif over > THR["tryple_over_warn"]:
-                            issue("warn", "tryple", f"{name} {wn}: TrypLE에 {s['tryple_s'] / 60:.1f}분 노출 (목표 {P['tryple_min']}분보다 {over / 60:.1f}분 초과)", key)
+                            issue("warn", "tryple", f"{name} {wn}: {DN}에 {s['tryple_s'] / 60:.1f}분 노출 (목표 {P['tryple_min']}분보다 {over / 60:.1f}분 초과)", key)
                     dry_tick(s, key)
                     snap("disp", f"{name} {wn}에 {out:.0f} µL 분주", name, wn)
             continue
@@ -293,11 +303,16 @@ def run_scenario(sc):
     ex = [s["tryple_s"] for s in wells.values() if s["tryple_s"]]
     if ex:
         if max(ex) - min(ex) > THR["tryple_spread_warn"]:
-            issue("warn", "spread", f"well마다 TrypLE 노출 시간이 다름: {min(ex) / 60:.1f}분 ~ {max(ex) / 60:.1f}분")
-        if not incub_s:
+            issue("warn", "spread", f"well마다 {DN} 노출 시간이 다름: {min(ex) / 60:.1f}분 ~ {max(ex) / 60:.1f}분")
+        if not incub_s and not CL:
             issue("info", "rt", "TrypLE 반응을 덱 위(실온)에서 기다림. 37°C가 필요하면 인큐베이터나 가열 모듈로 옮기는 단계가 있어야 함")
     contact = None
     cw = [s for s in wells.values() if s["tryple_s"] is not None]
+    if CL and cw:
+        rp = [((s.get("left_at") or t) - s["neutral_at"]) for s in cw]
+        issue("warn" if max(rp) > THR["replate_warn"] else "info", "replate", f"배지를 넣은 뒤 새 plate로 옮길 때까지 최대 {max(rp):.0f}초 (가정 기준 {THR['replate_warn']}초. 프로토콜은 '다시 붙기 전에 빨리'라고만 함)")
+        issue("info", "contact", f"EDTA 접촉 {min(ex) / 60:.1f}~{max(ex) / 60:.1f}분(첫 헹굼부터 셈). EDTA는 배지를 넣기 전에 빼므로 중화·원심분리가 없음. 효소가 아니라 세포가 덩어리로 떨어지고, 세포 수는 세지 않고 비율(1:{round(P['neutral_ul'] / P['seed_ul'])})로 나눔")
+        cw = []
     if cw:
         conc = P["tryple_ul"] / (P["tryple_ul"] + P["neutral_ul"])
         full = [s["tryple_s"] for s in cw]
@@ -310,7 +325,7 @@ def run_scenario(sc):
             if max(dil) > THR["dil_bad"]:
                 issue("bad", "dil", f"묽힌 뒤 TrypLE을 버릴 때까지 최대 {max(dil) / 60:.1f}분 — 실무 기준 {THR['dil_bad'] // 60}분 초과 (원심분리 5분 + 옮기고 버리는 1분 가정, 3분이면 {max(dil) / 60 - 2:.1f}분)")
         else:
-            issue("warn", "dil", f"TrypLE을 버리지 않는 방식(희석 계대): 실무 기준(묽힌 뒤 {THR['dil_bad'] // 60}분 안에 원심분리로 제거)에 맞지 않음. 묽힌 뒤 well을 떠날 때까지 최대 {max(dilc) / 60:.1f}분")
+            issue("info", "dil", f"TrypLE을 버리지 않는 방식(희석 계대). 묽힌 뒤 {THR['dil_bad'] // 60}분 안에 원심분리로 버리는 실무 기준과는 다른 공정. 자동화 문헌에 원심분리 없는 single cell 계대 사례가 있으나(Accutase, 세포주 1개, 3 계대) TrypLE로 확인된 것은 아님. 묽힌 뒤 well을 떠날 때까지 최대 {max(dilc) / 60:.1f}분")
         after = "원심분리로 제거" if spin_end[0] is not None else f"파종 뒤에도 새 well에 약 {round(100 * P['seed_ul'] * conc / (P['seed_media_ul'] + P['seed_ul']), 1)}% 남음(다음 배지 교체까지)"
         issue("info", "contact", f"TrypLE가 든 용액에 세포가 있던 시간: 원액 {contact['full'][0]}~{contact['full'][1]}분 + {contact['conc']}% 희석액 {contact['dil'][0]}~{contact['dil'][1]}분 = 합계 {contact['total'][0]}~{contact['total'][1]}분. 농도×시간으로 원액에 환산하면 {contact['index'][0]}~{contact['index'][1]}분(참고 지표, 세포 반응을 검증한 값 아님). {after}")
     seeds = []
@@ -320,11 +335,11 @@ def run_scenario(sc):
             seeds.append(dict(w=key[1], cells=round(s["susp"]), dens=round(dens), tryple_pct=round(carry * 100, 1)))
     if seeds:
         ds = [x["dens"] for x in seeds]
-        issue("info", "seed", f"예상 파종 밀도 {min(ds):,} ~ {max(ds):,} cells/cm² (가정: 세포가 전부 떨어지고 고르게 섞임). TrypLE 잔량 {max(x['tryple_pct'] for x in seeds)}% ({'원심분리로 제거' if P['mode'] == 'passage_spin' else '원심분리 없이 희석'})")
+        issue("info", "seed", f"예상 파종 밀도 {min(ds):,} ~ {max(ds):,} cells/cm² (가정: 세포가 전부 떨어지고 고르게 섞임). {DN} 잔량 {max(x['tryple_pct'] for x in seeds)}% ({'원심분리로 제거' if P['mode'] == 'passage_spin' else '넣기 전에 제거' if CL else '원심분리 없이 희석'})")
     for i in issues:
         i["t"] = min(i["t"], math.floor(t))
     summary = dict(dur=math.ceil(t), tips=tips_used, n_events=len(events), media_left=round(stock[("media", "A1")]), waste=round(stock[("waste", "A1")]),
-                   dry_max=round(max([s["dry_max"] for s in wells.values()] or [0])), tryple=[round(x) for x in ex], seeds=seeds, contact=contact,
+                   dry_max=round(max([s["dry_max"] for s in wells.values()] or [0])), tryple=[round(x) for x in ex], dissoc=DN, seeds=seeds, contact=contact,
                    tr_times=[[k[1], round(s["tryple_at"], 1), round(s["neutral_at"], 1)] for k, s in wells.items() if s["tryple_at"] is not None and s["neutral_at"] is not None],
                    bad=sum(i["level"] == "bad" for i in issues), warn=sum(i["level"] == "warn" for i in issues))
     return dict(id=sc["id"], title=sc["title"], params={k: v for k, v in P.items() if k not in ("id", "title")}, labware=list(lab.values()), events=events, issues=issues, summary=summary, failed=False, code=src)
@@ -334,6 +349,13 @@ if __name__ == "__main__":
     out = []
     for sc in SCENARIOS:
         run_scenario._parked, run_scenario._returning = {}, False
+        if sc.get("mode") == "passage_cluster":  # EDTA를 넣는 주기(D)와 수확 주기(H)를 같게 맞추고, 접촉 시간이 목표가 되도록 대기 시간을 정한다
+            tt = run_scenario(sc)["summary"]["tr_times"]; D, H = tt[1][1] - tt[0][1], tt[1][2] - tt[0][2]
+            sc = {**sc, "dis_pad_s": round(max(0.0, H - D), 1), "har_pad_s": round(max(0.0, D - H), 1)}
+            run_scenario._parked, run_scenario._returning = {}, False
+            e = min(n - a for _, a, n in run_scenario(sc)["summary"]["tr_times"])
+            sc = {**sc, "edta_wait_s": round(max(0.0, {**BASE, **sc}["tryple_min"] * 60 - e), 1)}
+            run_scenario._parked, run_scenario._returning = {}, False
         if sc.get("harvest") == "seq":          # 1차: 대기 없이 돌려 TrypLE 주기(D)와 수확 주기(H)를 얻고, D를 H에 맞춘다
             tt = run_scenario(sc)["summary"]["tr_times"]
             if len(tt) > 1:

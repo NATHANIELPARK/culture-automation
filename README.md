@@ -39,8 +39,9 @@
 
 8. **원심분리를 거치는 계대는 인큐베이터 앞뒤의 작업 시간이 노출 시간을 잡아먹습니다.** 인큐베이터에 5분을 두면 실제 노출은 6.9~8.6분입니다. 6개 well 모두 5.0분으로 맞추려면 인큐베이터에는 1.4분만 둬야 합니다(`ps_spin`, `ps_spin_paced`). TrypLE 잔량은 0%이고(희석 방식은 3%), 대신 사람이 원심분리와 계수를 해야 합니다.
 9. **노출 시간을 맞추면 묽어진 TrypLE 안에서 기다리는 시간이 늘어납니다.** 원액 노출만 보면 간격을 맞춘 방식이 가장 좋지만, 중화한 뒤 수거를 기다리는 시간까지 더하면 순위가 달라집니다. 6-well 1장 기준으로 세포가 TrypLE가 든 용액에 있던 시간은 하나씩 끝까지 6.2분, 간격 맞춘 중화 9.3~10.7분, 원심분리 방식 20.6~25.8분입니다(원심분리 방식은 수거와 원심분리가 끝날 때까지 25% 희석액에 15~19분). 화면의 "TrypLE 접촉 시간"에 원액과 희석액을 나눠 보여 줍니다. 농도×시간 환산값은 참고 지표이고 세포 반응을 검증한 값이 아닙니다.
-10. **10분 기준은 순서를 바꾸고 well을 나눠야 지켜집니다.** 실무 기준은 배지로 묽힌 뒤 원심분리로 TrypLE을 버릴 때까지 10분입니다. 모든 well을 먼저 묽히고 나서 수거하면 16.9분입니다(`ps_spin_paced`). well마다 묽히고 바로 수거해도 6 well을 한 번에 하면 13.3분이고 노출도 7.1분으로 늘어납니다(`ps_spin_seq6`). 3 well을 한 묶음으로 하면 노출 5.0분, 버릴 때까지 7.0~9.5분입니다(`ps_spin_seq3`). 원심분리 5분에 옮기고 버리는 1분을 더한 값이고, 1분은 가정입니다. TrypLE을 버리지 않는 희석 계대 시나리오는 이 기준에 맞지 않는다고 화면에 표시합니다.
-11. **같은 문제가 먼저 공개한 도구에도 있었습니다.** [ipsc-workbench](https://github.com/NATHANIELPARK/ipsc-workbench)가 만들던 프로토콜을 이 시뮬레이터에 넣으니 배지 교체에서 모든 well이 4~5분 비어 있었고, 수확에서는 마지막 well이 해리 시약에 22분 더 남았습니다. Opentrons 시뮬레이터는 오류 0건이었습니다. workbench v0.9.3에서 고쳤습니다.
+10. **10분 기준은 순서를 바꾸고 well을 나눠야 지켜집니다.** 실무 기준은 배지로 묽힌 뒤 원심분리로 TrypLE을 버릴 때까지 10분입니다. 모든 well을 먼저 묽히고 나서 수거하면 16.9분입니다(`ps_spin_paced`). well마다 묽히고 바로 수거해도 6 well을 한 번에 하면 13.3분이고 노출도 7.1분으로 늘어납니다(`ps_spin_seq6`). 3 well을 한 묶음으로 하면 노출 5.0분, 버릴 때까지 7.0~9.5분입니다(`ps_spin_seq3`). 원심분리 5분에 옮기고 버리는 1분을 더한 값이고, 1분은 가정입니다. TrypLE을 버리지 않는 희석 계대 시나리오에는 이 기준과 다른 공정이라는 안내를 붙였습니다.
+11. **사람의 순서를 옮기는 것보다 공정을 바꾸는 쪽이 빠릅니다.** 원심분리를 유지하면 사람이 튜브를 옮겨야 하고, 6 well을 두 번에 나눠야 10분 기준을 지킵니다. EDTA로 덩어리째 나누는 cluster 계대는 중화·원심분리·계수가 없습니다. 3 well씩 두 번 하면 20.6분에 끝나고, 사람 개입 0회, EDTA 접촉은 모든 well 4.6분(프로토콜 창 2~5분), 경보 0건입니다(`pc_3`). 6 well을 한 번에 하면 접촉이 9.5분으로 창을 벗어납니다(`pc_6`). 1채널로 well을 차례로 처리하는 한계는 그대로 남습니다. 세포 수를 세지 않고 비율로 나누므로 파종 밀도는 가정값이고, 덩어리 크기는 모델에 없습니다.
+12. **같은 문제가 먼저 공개한 도구에도 있었습니다.** [ipsc-workbench](https://github.com/NATHANIELPARK/ipsc-workbench)가 만들던 프로토콜을 이 시뮬레이터에 넣으니 배지 교체에서 모든 well이 4~5분 비어 있었고, 수확에서는 마지막 well이 해리 시약에 22분 더 남았습니다. Opentrons 시뮬레이터는 오류 0건이었습니다. workbench v0.9.3에서 고쳤습니다.
 
 개발 중에 시뮬레이터가 제 코드의 오류도 잡았습니다. 1,000 µL 팁으로 1,500 µL를 흡인하려던 것은 Opentrons가 실행을 거부했고, 폐액 팁 하나가 plate 사이를 오가던 것은 상태 모델이 잡았습니다.
 
@@ -93,5 +94,8 @@ pip install -r requirements.txt
 
 - Opentrons Python Protocol API: https://docs.opentrons.com/v2/
 - PyLabRobot: https://docs.pylabrobot.org/
+- Beers J. et al. (2012) Passaging and colony expansion of human pluripotent stem cells by enzyme-free dissociation in chemically defined culture conditions. *Nat Protoc*. (EDTA 계대: 헹굼 뒤 2~5분, 중화·원심분리 없음, 6-well 한 장 6~7분)
+- Bioprocess Biosyst Eng (2016), doi:10.1007/s00449-016-1659-9. (CompacT SelecT에서 사람이 하는 원심분리 공정과 원심분리 없는 자동 공정 비교. Accutase, hiPSC 1개 세포주, 3 계대: 누적 분열 횟수 17.61 대 17.72, 비원심분리 쪽 생존율 94% 이상)
+- Tristan C.A. et al. (2021) Robotic high-throughput biomanufacturing and functional differentiation of human pluripotent stem cells. *Stem Cell Reports*. (CompacT SelecT, EDTA 계대로 원심분리 단계를 없앰, 1:6 비율로 3일마다)
 - Manstein F. et al. (2021) High density bioprocessing of human pluripotent stem cells by metabolic control and in silico modeling. *Stem Cells Transl Med*. (관류 150 mL, 3.5 × 10⁷ cells/mL)
 - 콜로니 이미지 데이터: Mamaeva et al. 2022, Zenodo 7316404, CC BY 4.0

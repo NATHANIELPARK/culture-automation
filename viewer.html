@@ -66,7 +66,7 @@ ol.flow { counter-reset: none; } ol.flow > li.ok::before { background: var(--ok)
 <div class="grid">
   <section aria-label="덱">
     <svg id="deck" viewBox="-12 -12 512 452" role="img" aria-label="로봇 덱과 피펫 위치"></svg>
-    <div class="legend"><span style="--c:var(--media)">배지</span><span style="--c:var(--dpbs)">DPBS</span><span style="--c:var(--tryple)">TrypLE</span><span style="--c:var(--cells)">세포 현탁액</span><span style="--c:var(--waste)">폐액</span><span style="--c:var(--bad)">말라 있는 well (테두리)</span></div>
+    <div class="legend"><span style="--c:var(--media)">배지</span><span style="--c:var(--dpbs)">DPBS</span><span style="--c:var(--tryple)">해리 시약</span><span style="--c:var(--cells)">세포 현탁액</span><span style="--c:var(--waste)">폐액</span><span style="--c:var(--bad)">말라 있는 well (테두리)</span></div>
     <div class="ctrl"><button id="play" class="primary">재생</button><span id="clock">0:00</span><span class="muted small num" id="total"></span>
       <label class="small muted" for="speed">속도</label><select id="speed"><option value="10">10배</option><option value="30" selected>30배</option><option value="60">60배</option><option value="150">150배</option></select></div>
     <input type="range" id="seek" min="0" max="1000" value="0" aria-label="시간 이동" style="width:100%;accent-color:var(--ink)">
@@ -232,7 +232,7 @@ function render() {
 }
 function wellTable() {
   const rows = Object.values(st.wells).filter((s) => !s.stock);
-  $("#wt").innerHTML = `<tr><th>well</th><th class="num">부피 mL</th><th class="num">최대 건조</th><th class="num">TrypLE 노출</th><th>세포</th></tr>` + rows.map((s) => { const dry = Math.max(s.dryMax, s.dry0 !== null ? clock - s.dry0 : 0), tr = s.trS !== null ? s.trS : (s.tr0 !== null ? clock - s.tr0 : null);
+  $("#wt").innerHTML = `<tr><th>well</th><th class="num">부피 mL</th><th class="num">최대 건조</th><th class="num">${(S.summary && S.summary.dissoc) || "TrypLE"} 노출</th><th>세포</th></tr>` + rows.map((s) => { const dry = Math.max(s.dryMax, s.dry0 !== null ? clock - s.dry0 : 0), tr = s.trS !== null ? s.trS : (s.tr0 !== null ? clock - s.tr0 : null);
     return `<tr><td>${esc(s.lw)} ${esc(s.w)}</td><td class="num">${(s.v / 1000).toFixed(2)}</td><td class="num" style="color:${dry > DATA.thr.dry_bad ? "var(--bad)" : dry > DATA.thr.dry_warn ? "var(--warn)" : "inherit"}">${dry ? mmss(dry) : "–"}</td><td class="num">${tr === null ? "–" : mmss(tr)}</td><td>${s.att ? "붙어 있음" : s.sus > 1000 ? Math.round(s.sus / 1000).toLocaleString() + "천 개 현탁" : s.lw === "new_plate" ? "–" : "떼어 냄"}</td></tr>`; }).join("");
 }
 function load(id) {
