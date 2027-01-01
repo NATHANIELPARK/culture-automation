@@ -31,6 +31,10 @@ SCENARIOS = [
          tryple_incub_min=5, resus_ul=6000, spin_recovery=0.9, spin_min=15),
     dict(id="ps_spin_paced", title="계대 · 원심분리 방식 · 노출 시간 맞추기 (인큐베이터 시간과 중화 간격 보정)", mode="passage_spin", n_plates=1, order="well",
          tryple_incub_min=5, resus_ul=6000, spin_recovery=0.9, spin_min=15, pace=True),
+    dict(id="ps_spin_seq6", title="계대 · 원심분리 방식 · well마다 묽히고 바로 수거 · 6 well 한 번에", mode="passage_spin", n_plates=1, order="well",
+         tryple_incub_min=5, resus_ul=6000, spin_recovery=0.9, spin_min=15, pace=True, harvest="seq"),
+    dict(id="ps_spin_seq3", title="계대 · 원심분리 방식 · well마다 묽히고 바로 수거 · 3 well 한 묶음", mode="passage_spin", n_plates=1, order="well", n_wells=3,
+         tryple_incub_min=5, resus_ul=3000, spin_recovery=0.9, spin_min=15, pace=True, harvest="seq"),
     dict(id="ps_meas", title="계대 · 측정값으로 판단 + 분석 시료 채취", mode="passage", n_plates=1, order="well", sample_ul=1000,
          measure=dict(qc_images=dict(A1="94Kx40_good.png", A2="80x40_bad.png", A3="83Ex40_bad.png", B1="96Bx40_good.png", B2="100Bx40_bad.png", B3="84Qx40_bad.png"), detach=dict(), count=dict())),
     dict(id="ps_meas_hard", title="계대 · 측정값으로 판단 (박리 지연, 생존율 미달)", mode="passage", n_plates=1, order="well",
@@ -176,7 +180,7 @@ def run_scenario(sc):
             continue
         if text.startswith("@spin|"):
             _, wn_, resus, rec = text.split("|"); s_ = W("tubes", wn_); before = s_["susp"]
-            spin_end[0] = t + P.get("spin_remove_min", 8) * 60     # 원심분리 후 상층액을 버리는 시각(가정: 시작 8분 뒤)
+            spin_end[0] = t + (P.get("spin_c_min", 5) + P.get("spin_handle_min", 1)) * 60     # 상층액을 버리는 시각: 원심분리 5분(실무 3~5분 중 긴 쪽) + 옮기고 버리는 1분(가정)
             s_["susp"] = before * float(rec); s_["vol"] = float(resus); s_["comp"] = dict(media=float(resus), dpbs=0.0, tryple=0.0)
             issue("info", "spin", f"원심분리 후 재부유: 수거한 {before:.2e}개 중 {s_['susp']:.2e}개 회수(회수율 {float(rec):.0%} 가정), {float(resus) / 1000:.0f} mL에 {s_['susp'] / float(resus) * 1000:.2e} cells/mL. TrypLE는 상층액과 함께 제거")
             snap("note", "원심분리·재부유", "tubes", wn_); continue
@@ -254,7 +258,7 @@ def run_scenario(sc):
                     s = W(name, wn)
                     if in_liquid:
                         tip["contact"].add(key)
-                    if s["attached"] and flow > THR["shear_flow"]:
+                    if s["attached"] and flow > THR["shear_flow"] and s["tryple_at"] is None:   # TrypLE 반응 뒤 묽히는 배지는 떼어 내는 단계라 제외
                         issue("warn", "shear", f"{name} {wn}: 붙어 있는 세포 위로 {flow:.0f} µL/s로 분주 (가정 기준 {THR['shear_flow']} µL/s)", key)
                     for k in moved:
                         s["comp"][k] += moved[k]
@@ -302,8 +306,11 @@ def run_scenario(sc):
         tot = [a + b for a, b in zip(full, dil)]; idx = [a + conc * b for a, b in zip(full, dil)]
         mm = lambda xs: [round(min(xs) / 60, 1), round(max(xs) / 60, 1)]
         contact = dict(full=mm(full), dil=mm(dil), collect=mm(dilc), total=mm(tot), index=mm(idx), conc=round(conc * 100))
-        if max(dilc) > THR["dil_bad"]:
-            issue("bad", "dil", f"묽힌 뒤 well을 떠날 때까지 최대 {max(dilc) / 60:.1f}분 (실무 기준 {THR['dil_bad'] // 60}분 초과)")
+        if spin_end[0] is not None:
+            if max(dil) > THR["dil_bad"]:
+                issue("bad", "dil", f"묽힌 뒤 TrypLE을 버릴 때까지 최대 {max(dil) / 60:.1f}분 — 실무 기준 {THR['dil_bad'] // 60}분 초과 (원심분리 5분 + 옮기고 버리는 1분 가정, 3분이면 {max(dil) / 60 - 2:.1f}분)")
+        else:
+            issue("warn", "dil", f"TrypLE을 버리지 않는 방식(희석 계대): 실무 기준(묽힌 뒤 {THR['dil_bad'] // 60}분 안에 원심분리로 제거)에 맞지 않음. 묽힌 뒤 well을 떠날 때까지 최대 {max(dilc) / 60:.1f}분")
         after = "원심분리로 제거" if spin_end[0] is not None else f"파종 뒤에도 새 well에 약 {round(100 * P['seed_ul'] * conc / (P['seed_media_ul'] + P['seed_ul']), 1)}% 남음(다음 배지 교체까지)"
         issue("info", "contact", f"TrypLE가 든 용액에 세포가 있던 시간: 원액 {contact['full'][0]}~{contact['full'][1]}분 + {contact['conc']}% 희석액 {contact['dil'][0]}~{contact['dil'][1]}분 = 합계 {contact['total'][0]}~{contact['total'][1]}분. 농도×시간으로 원액에 환산하면 {contact['index'][0]}~{contact['index'][1]}분(참고 지표, 세포 반응을 검증한 값 아님). {after}")
     seeds = []
@@ -327,6 +334,11 @@ if __name__ == "__main__":
     out = []
     for sc in SCENARIOS:
         run_scenario._parked, run_scenario._returning = {}, False
+        if sc.get("harvest") == "seq":          # 1차: 대기 없이 돌려 TrypLE 주기(D)와 수확 주기(H)를 얻고, D를 H에 맞춘다
+            tt = run_scenario(sc)["summary"]["tr_times"]
+            if len(tt) > 1:
+                sc = {**sc, "dis_pad_s": round(max(0.0, (tt[1][2] - tt[0][2]) - (tt[1][1] - tt[0][1])), 1)}
+            run_scenario._parked, run_scenario._returning = {}, False
         if sc.get("order") == "paced" or sc.get("pace"):
             # 1차 실행으로 well별 TrypLE 투입·중화 시각을 얻고, 노출이 목표와 같아지도록 대기 시간을 계산해 다시 돌린다.
             # 실제 기기에서는 물로 한 번 돌려 잰 시각으로 같은 계산을 한다.

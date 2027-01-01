@@ -246,29 +246,57 @@ def run(p: protocol_api.ProtocolContext):
             p.comment(f"@phase|DPBS 제거 후 바로 TrypLE|{w}")
             swap(racks[1].wells()[i + 2]); remove(src[w], P["dpbs_ul"])
             swap(tryple_tip); add(tryple, src[w], P["tryple_ul"])
+            if P.get("dis_pad_s") and i < len(wells) - 1:   # 수확 한 well 주기에 맞춰 TrypLE 간격을 벌린다(시뮬레이터가 계산)
+                p.delay(seconds=P["dis_pad_s"], msg="@wait|간격 맞추기")
         pip.return_tip()
         p.delay(minutes=P["tryple_incub_min"], msg="@wait|TrypLE 반응 (plate는 인큐베이터에)")
-        p.comment("@phase|모든 well에 먼저 배지를 넣어 묽히기|all")   # 3) 수거가 well마다 오래 걸리므로 중화를 먼저 끝낸다
-        gaps = P.get("pace_gap_s") or [0] * len(wells)   # TrypLE를 넣은 간격 그대로 중화하기 위한 대기(초). 시뮬레이터가 계산
-        pip.pick_up_tip()
-        for i, w in enumerate(wells):
-            if gaps[i] > 0:
-                p.delay(seconds=gaps[i], msg="@wait|간격 맞추기")
-            add(media, src[w], P["neutral_ul"])
-        pip.drop_tip()
-        for w in wells:                        # 4) well 하나씩 풀어서 튜브로
-            p.comment(f"@phase|풀어서 튜브로 수거|{w}")
+        seq = P.get("harvest") == "seq"
+        if seq:                                # 3') well 하나씩: 묽히고 바로 풀어서 튜브로. 먼저 묽힌 well이 기다리는 시간이 가장 짧다
+            R = P.get("harvest_rate", 0.7)     # 보통 손 pipetting 속도 가정: 716 µL/s × 0.7 ≈ 500 µL/s
+            gaps = P.get("pace_gap_s") or [0] * len(wells)
+            for i, w in enumerate(wells):
+                if gaps[i] > 0:
+                    p.delay(seconds=gaps[i], msg="@wait|간격 맞추기")
+                p.comment(f"@phase|묽히고 바로 풀어서 튜브로|{w}")
+                pip.pick_up_tip()
+                left = P["neutral_ul"]
+                while left > 0:
+                    v = min(1000, left)
+                    pip.aspirate(v, media.bottom(2.0), rate=R)
+                    pip.dispense(v, src[w].top(-3), rate=R)
+                    left -= v
+                for _ in range(P["mix_n"]):
+                    pip.aspirate(800, src[w].bottom(1.0), rate=R)
+                    pip.dispense(800, src[w].bottom(3.0), rate=R)
+                left = P["tryple_ul"] + P["neutral_ul"]
+                while left > 0:
+                    v = min(1000, left)
+                    pip.aspirate(v, src[w].bottom(1.0), rate=R)
+                    pip.dispense(v, tube.top(-10), rate=R)
+                    left -= v
+                pip.drop_tip()
+        if not seq:
+            p.comment("@phase|모든 well에 먼저 배지를 넣어 묽히기|all")   # 3) 수거가 well마다 오래 걸리므로 중화를 먼저 끝낸다
+            gaps = P.get("pace_gap_s") or [0] * len(wells)   # TrypLE를 넣은 간격 그대로 중화하기 위한 대기(초). 시뮬레이터가 계산
             pip.pick_up_tip()
-            for _ in range(P["mix_n"]):
-                pip.aspirate(800, src[w].bottom(1.0), rate=0.5)
-                pip.dispense(800, src[w].bottom(3.0), rate=0.5)
-            left = P["tryple_ul"] + P["neutral_ul"]
-            while left > 0:
-                v = min(1000, left)
-                pip.aspirate(v, src[w].bottom(1.0), rate=0.5)
-                pip.dispense(v, tube.top(-10), rate=GENTLE)
-                left -= v
+            for i, w in enumerate(wells):
+                if gaps[i] > 0:
+                    p.delay(seconds=gaps[i], msg="@wait|간격 맞추기")
+                add(media, src[w], P["neutral_ul"])
             pip.drop_tip()
+            for w in wells:                        # 4) well 하나씩 풀어서 튜브로
+                p.comment(f"@phase|풀어서 튜브로 수거|{w}")
+                pip.pick_up_tip()
+                for _ in range(P["mix_n"]):
+                    pip.aspirate(800, src[w].bottom(1.0), rate=0.5)
+                    pip.dispense(800, src[w].bottom(3.0), rate=0.5)
+                left = P["tryple_ul"] + P["neutral_ul"]
+                while left > 0:
+                    v = min(1000, left)
+                    pip.aspirate(v, src[w].bottom(1.0), rate=0.5)
+                    pip.dispense(v, tube.top(-10), rate=GENTLE)
+                    left -= v
+                pip.drop_tip()
         p.comment(f"@spin|A1|{P['resus_ul']}|{P['spin_recovery']}")
         p.delay(minutes=P["spin_min"], msg="@wait|원심분리 → 상층액 제거 → 재부유 → cell counting (사람)")
         p.comment("@phase|새 plate에 배지 분주|new_plate")           # 5) 파종
