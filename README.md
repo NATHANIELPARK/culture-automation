@@ -42,7 +42,8 @@
 10. **10분 기준은 순서를 바꾸고 well을 나눠야 지켜집니다.** 실무 기준은 배지로 묽힌 뒤 원심분리로 TrypLE을 버릴 때까지 10분입니다. 모든 well을 먼저 묽히고 나서 수거하면 16.9분입니다(`ps_spin_paced`). well마다 묽히고 바로 수거해도 6 well을 한 번에 하면 13.3분이고 노출도 7.1분으로 늘어납니다(`ps_spin_seq6`). 3 well을 한 묶음으로 하면 노출 5.0분, 버릴 때까지 7.0~9.5분입니다(`ps_spin_seq3`). 원심분리 5분에 옮기고 버리는 1분을 더한 값이고, 1분은 가정입니다. TrypLE을 버리지 않는 희석 계대 시나리오에는 이 기준과 다른 공정이라는 안내를 붙였습니다.
 11. **사람의 순서를 옮기는 것보다 공정을 바꾸는 쪽이 빠릅니다.** 원심분리를 유지하면 사람이 튜브를 옮겨야 하고, 6 well을 두 번에 나눠야 10분 기준을 지킵니다. EDTA로 덩어리째 나누는 cluster 계대는 중화·원심분리·계수가 없습니다. 3 well씩 두 번 하면 20.6분에 끝나고, 사람 개입 0회, EDTA 접촉은 모든 well 4.6분(프로토콜 창 2~5분), 경보 0건입니다(`pc_3`). 6 well을 한 번에 하면 접촉이 9.5분으로 창을 벗어납니다(`pc_6`). 1채널로 well을 차례로 처리하는 한계는 그대로 남습니다. 세포 수를 세지 않고 비율로 나누므로 파종 밀도는 가정값이고, 덩어리 크기는 모델에 없습니다.
 12. **채널이 여럿이면 팁을 바꿔 들 필요가 없어집니다.** 같은 cluster 계대를 Hamilton STAR 8채널로 옮기면 6 well을 한 번에 8.9분에 끝내고, EDTA 접촉은 모든 well 4.0분, 경보와 주의가 0건입니다(`star_pc`). Flex 1채널은 3 well씩 두 번에 20.6분입니다(`pc_3`). 차이는 두 가지에서 나옵니다. 한 열의 두 well을 동시에 처리하고, 폐액 팁 3쌍과 EDTA 팁 1쌍을 처음부터 들고 있어 팁 교체가 없습니다. 1채널에서는 well마다 팁을 네 번 바꿔 들었습니다. 시간은 Flex와 같은 식으로 추정한 값이고 STAR의 실제 속도가 아닙니다. 다른 채널이 팁을 든 채로 앞쪽 채널이 뒤쪽 well에 닿는지는 실제 기기에서 확인하지 못했습니다(채널 간 최소 간격 9 mm).
-13. **같은 문제가 먼저 공개한 도구에도 있었습니다.** [ipsc-workbench](https://github.com/NATHANIELPARK/ipsc-workbench)가 만들던 프로토콜을 이 시뮬레이터에 넣으니 배지 교체에서 모든 well이 4~5분 비어 있었고, 수확에서는 마지막 well이 해리 시약에 22분 더 남았습니다. Opentrons 시뮬레이터는 오류 0건이었습니다. workbench v0.9.3에서 고쳤습니다.
+13. **single cell 계대도 채널이 여럿이면 묽힌 채로 기다리지 않습니다.** TrypLE 희석 계대를 STAR 8채널로 옮기면 13.0분에 끝나고, TrypLE 노출은 모든 well 5.0분, 묽힌 뒤 well을 떠날 때까지 최대 45초입니다(`star_ps`). Flex 1채널은 26.5분이고 묽힌 채로 4.3~5.7분을 기다렸습니다(`ps_paced`). 1채널은 모든 well을 먼저 묽혀야 노출 시간을 맞출 수 있었지만, 8채널은 옮길 팁 3쌍을 미리 들고 있어 열마다 묽히고 바로 옮깁니다. 새 well의 TrypLE 잔량(약 3%)은 공정이 같아서 그대로입니다. cluster 계대(8.9분)보다 느린 것은 DPBS 세척 2회와 pipetting 5회 때문입니다.
+14. **같은 문제가 먼저 공개한 도구에도 있었습니다.** [ipsc-workbench](https://github.com/NATHANIELPARK/ipsc-workbench)가 만들던 프로토콜을 이 시뮬레이터에 넣으니 배지 교체에서 모든 well이 4~5분 비어 있었고, 수확에서는 마지막 well이 해리 시약에 22분 더 남았습니다. Opentrons 시뮬레이터는 오류 0건이었습니다. workbench v0.9.3에서 고쳤습니다.
 
 개발 중에 시뮬레이터가 제 코드의 오류도 잡았습니다. 1,000 µL 팁으로 1,500 µL를 흡인하려던 것은 Opentrons가 실행을 거부했고, 폐액 팁 하나가 plate 사이를 오가던 것은 상태 모델이 잡았습니다.
 
@@ -66,6 +67,7 @@
 | `protocols/qpcr_setup.py` | Flex 프로토콜: qPCR plate 구성 |
 | `hamilton/media_change_star.py` | Hamilton STAR용 PyLabRobot 스크립트: 배지 교체(2채널 동시) |
 | `hamilton/cluster_passage_star.py` | Hamilton STAR용 PyLabRobot 스크립트: cluster 계대(8채널, 팁 교체 없음) |
+| `hamilton/single_passage_star.py` | Hamilton STAR용 PyLabRobot 스크립트: single cell 계대, TrypLE 희석(8채널, 팁 교체 없음) |
 | `build.py`, `build_qpcr.py`, `build_star.py` | 프로토콜을 돌리고 실행 기록에 배양 상태 모델을 얹어 문제를 찾음 |
 | `production.py` | 규모 비교, 바이오리액터 공정, 계대·수확, 판단 규칙(박리·생존율·접종) |
 | `measure.py` | 콜로니 QC 확률 → 통과 / 보류 / 불량 |

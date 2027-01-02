@@ -6,11 +6,11 @@
 import asyncio, contextlib, io, json, math, pathlib, sys
 from pylabrobot.liquid_handling.backends import LiquidHandlerChatterboxBackend
 sys.path.insert(0, str(pathlib.Path(__file__).parent / "hamilton"))
-import media_change_star, cluster_passage_star
+import media_change_star, cluster_passage_star, single_passage_star
 
 HERE = pathlib.Path(__file__).parent
 THR = dict(dry_warn=60, dry_bad=180, out_warn=15 * 60, out_bad=30 * 60)
-SLOT = {"plate1": "D1", "plate2": "D2", "plate3": "C1", "plate4": "C2", "media": "B2", "waste": "B3", "tips": "D3", "new_plate": "B1", "edta": "A2"}
+SLOT = {"plate1": "D1", "plate2": "D2", "plate3": "C1", "plate4": "C2", "media": "B2", "waste": "B3", "tips": "D3", "new_plate": "B1", "edta": "A2", "tryple": "A2", "dpbs": "A1"}
 COLX, ROWY = {"1": 0, "2": 164, "3": 328}, {"D": 0, "C": 107, "B": 214, "A": 321}
 
 
@@ -32,9 +32,10 @@ class Recorder(LiquidHandlerChatterboxBackend):
 
 
 def run(sc):
-    be = Recorder(); CL = sc.get("mode") == "cluster"; proto = cluster_passage_star if CL else media_change_star
+    be = Recorder(); CL = sc.get("mode") == "cluster"; SG = sc.get("mode") == "single"; DN = "EDTA" if CL else "TrypLE"
+    proto = cluster_passage_star if CL else single_passage_star if SG else media_change_star
     with contextlib.redirect_stdout(io.StringIO()):
-        asyncio.run(proto.run(be, **{k: v for k, v in sc.items() if k not in ("id", "title", "mode", "media_stock_ml", "window")}))
+        asyncio.run(proto.run(be, **{k: v for k, v in sc.items() if k not in ("id", "title", "mode", "media_stock_ml", "window", "target_min")}))
     lab, pos_cache = {}, {}
 
     def lw_of(res):                                    # well·팁 자리 → (labware 이름, well 이름, 도식 좌표)
@@ -47,15 +48,15 @@ def run(sc):
                 cn = parent.get_child_identifier(c); ctr = c.get_location_wrt(parent) ; sx, sy = c.get_size_x(), c.get_size_y()
                 x, y = ox + ctr.x + sx / 2, oy + ctr.y + sy / 2
                 tip = "tip" in nm
-                ws.append(dict(n=cn, x=round(x, 1), y=round(y, 1), d=None if nm in ("media", "waste") else round(min(sx, sy), 1), l=round(sx, 1), w=round(sy, 1)))
+                ws.append(dict(n=cn, x=round(x, 1), y=round(y, 1), d=None if nm in ("media", "waste", "dpbs") else round(min(sx, sy), 1), l=round(sx, 1), w=round(sy, 1)))
                 pos_cache[(nm, cn)] = (x, y)
             lab[nm] = dict(name="tips D3" if nm == "tips" else nm, load="tiprack" if nm == "tips" else nm, slot=slot, wells=ws)
         return nm, wn, pos_cache[(nm, wn)]
 
-    wells, stock = {}, {"media": sc.get("media_stock_ml", 120) * 1000.0, "waste": 0.0, "edta": 14000.0}
+    wells, stock = {}, {"media": sc.get("media_stock_ml", 120) * 1000.0, "waste": 0.0, "edta": 14000.0, "tryple": 5000.0, "dpbs": 20000.0}
     def W(nm, wn):
         cells = nm != "new_plate"
-        return wells.setdefault((nm, wn), dict(vol=2000.0 if cells else 0.0, media=2000.0 if cells else 0.0, tr=0.0, cells=cells, sus=0.0, dry_since=None, dry_max=0.0, edta_at=None, neutral_at=None, left_at=None))
+        return wells.setdefault((nm, wn), dict(vol=2000.0 if cells else 0.0, media=2000.0 if cells else 0.0, tr=0.0, dpbs=0.0, cells=cells, sus=0.0, dry_since=None, dry_max=0.0, edta_at=None, neutral_at=None, left_at=None))
     t, pos, events, issues, seen, phase, tips_used, tip = 0.0, (350.0, 350.0), [], [], set(), "", 0, None
     parked = {}
 
@@ -72,7 +73,7 @@ def run(sc):
         if nm:
             e["lw"], e["w"] = ("tips D3" if nm == "tips" else nm), wn
             if (nm, wn) in wells:
-                s = wells[(nm, wn)]; e["s"] = dict(v=round(s["vol"]), m=round(s["media"]), d=0, tr=round(s["tr"]), att=s["cells"] and s["neutral_at"] is None, sus=round(s["sus"]))
+                s = wells[(nm, wn)]; e["s"] = dict(v=round(s["vol"]), m=round(s["media"]), d=round(s["dpbs"]), tr=round(s["tr"]), att=s["cells"] and s["neutral_at"] is None, sus=round(s["sus"]))
             if nm in stock: e["stock"] = round(stock[nm])
         if extra: e.update(extra)
         events.append(e)
@@ -120,7 +121,7 @@ def run(sc):
             if nm in stock:
                 if kind == "asp":
                     if stock[nm] < vol: issue("bad", "stock", f"{nm} 부족: {vol:.0f} µL를 뽑아야 하는데 {stock[nm]:.0f} µL 남음", nm)
-                    stock[nm] -= min(vol, stock[nm]); tip["main"] = "tryple" if nm == "edta" else "media"
+                    stock[nm] -= min(vol, stock[nm]); tip["main"] = "tryple" if nm in ("edta", "tryple") else nm
                 else:
                     stock[nm] += vol
             else:
@@ -129,8 +130,9 @@ def run(sc):
                     other = {p for p, _ in tip["contact"]} - {nm}
                     if other: issue("bad", "xplate", f"{nm} {wn}: {', '.join(sorted(other))}에 들어갔던 팁이 들어옴 (plate 간 교차 오염)", key)
                     tip["contact"].add(key); f = min(1.0, vol / s["vol"]) if s["vol"] > 0 else 0.0
-                    tip["from"] = tip.get("from", set()) | {key}; tip["sus"] = s["sus"] * f / max(1, len(locs)) * len(locs)
-                    s["media"] *= 1 - f; s["tr"] *= 1 - f; s["sus"] *= 1 - f; s["vol"] = max(0.0, s["vol"] - vol)
+                    tip["from"] = tip.get("from", set()) | {key}; tip["load"] = {k: s[k] * f for k in ("media", "tr", "dpbs", "sus")}; tip["loadvol"] = vol
+                    for k in ("media", "tr", "dpbs", "sus"): s[k] *= 1 - f
+                    s["vol"] = max(0.0, s["vol"] - vol)
                     tip["main"] = "cells" if s["neutral_at"] is not None else "waste"
                     dry(s, key)
                 else:
@@ -138,12 +140,16 @@ def run(sc):
                     if src_kind == "tryple":
                         s["tr"] += vol
                         if s["cells"] and s["edta_at"] is None: s["edta_at"] = t
-                    else:
+                    elif src_kind == "dpbs":
+                        s["dpbs"] += vol
+                    elif src_kind == "media":
                         s["media"] += vol
-                        if src_kind == "media" and s["edta_at"] is not None and s["neutral_at"] is None and vol >= 500:
-                            s["neutral_at"] = t; s["sus"] = 1.0          # 세포가 떨어져 현탁액이 됨(전량을 1로 둠)
-                        if src_kind == "cells" and nm == "new_plate":
-                            s["sus"] += tip.get("sus", 0.0)
+                        if s["edta_at"] is not None and s["neutral_at"] is None and vol >= 500:
+                            s["neutral_at"] = t; s["sus"] = 1.0          # 세포가 떨어져 현탁액이 됨(well 전체를 1로 둠)
+                    else:                                                # well에서 뜬 액체: 조성 그대로 옮긴다
+                        g = min(1.0, vol / tip["loadvol"]) if tip.get("loadvol") else 0.0
+                        for k in ("media", "tr", "dpbs", "sus"): s[k] += tip["load"][k] * g
+                        if nm == "new_plate":
                             for k2 in tip.get("from", ()):
                                 if k2[0] == "plate1" and wells[k2]["left_at"] is None: wells[k2]["left_at"] = t
                     s["vol"] += vol; dry(s, key)
@@ -156,21 +162,28 @@ def run(sc):
     elif t > THR["out_warn"]: issue("warn", "out", f"plate가 인큐베이터 밖에 {t / 60:.0f}분 있음 (가정 기준 15분 초과)")
     ex = [s["neutral_at"] - s["edta_at"] for s in wells.values() if s["neutral_at"] is not None]
     seeds = []
-    if CL and ex:
+    if (CL or SG) and ex:
         lo, hi = sc.get("window", (2, 5))
         for key, s in wells.items():
             if s["neutral_at"] is not None and not lo * 60 <= s["neutral_at"] - s["edta_at"] <= hi * 60:
-                issue("warn", "tryple", f"{key[0]} {key[1]}: EDTA에 {(s['neutral_at'] - s['edta_at']) / 60:.1f}분 (프로토콜 창 {lo}~{hi}분 밖)", key)
+                issue("warn", "tryple", f"{key[0]} {key[1]}: {DN}에 {(s['neutral_at'] - s['edta_at']) / 60:.1f}분 ({'프로토콜 창' if CL else '목표 5분 ± 1분,'} {lo}~{hi}분 밖)", key)
         rp = [(s["left_at"] or t) - s["neutral_at"] for s in wells.values() if s["neutral_at"] is not None]
-        issue("warn" if max(rp) > 120 else "info", "replate", f"배지를 넣은 뒤 새 plate로 옮길 때까지 최대 {max(rp):.0f}초 (가정 기준 120초)")
-        issue("info", "contact", f"EDTA 접촉 {min(ex) / 60:.1f}~{max(ex) / 60:.1f}분(첫 헹굼부터 셈). 두 채널이 한 열을 동시에 처리하므로 같은 열의 두 well은 접촉 시간이 같음. 중화·원심분리·계수 없음, 1:6 분할")
-        seeds = [dict(w=k[1], cells=0, dens=0, tryple_pct=round(100 * s["tr"] / s["vol"], 1)) for k, s in wells.items() if k[0] == "new_plate" and s["vol"] > 0]
+        nw = {k: s for k, s in wells.items() if k[0] == "new_plate" and s["vol"] > 0}
+        cells0 = 8.0e6 / 55.0 * 9.5                    # build.py와 같은 가정: 100 mm dish D7 8.0e6 → 6-well 한 칸
+        seeds = [dict(w=k[1], cells=0 if CL else round(s["sus"] * cells0, -3), dens=0 if CL else round(s["sus"] * cells0 / 9.5, -2), tryple_pct=round(100 * s["tr"] / s["vol"], 1)) for k, s in nw.items()]
+        if CL:
+            issue("warn" if max(rp) > 120 else "info", "replate", f"배지를 넣은 뒤 새 plate로 옮길 때까지 최대 {max(rp):.0f}초 (가정 기준 120초)")
+            issue("info", "contact", f"EDTA 접촉 {min(ex) / 60:.1f}~{max(ex) / 60:.1f}분(첫 헹굼부터 셈). 두 채널이 한 열을 동시에 처리하므로 같은 열의 두 well은 접촉 시간이 같음. 중화·원심분리·계수 없음, 1:6 분할")
+        else:
+            issue("info", "rt", "TrypLE 반응을 덱 위(실온)에서 기다림. 37°C가 필요하면 인큐베이터나 가열 모듈로 옮기는 단계가 있어야 함")
+            issue("info", "dil", f"TrypLE을 버리지 않는 방식(희석 계대). 묽힌 뒤 10분 안에 원심분리로 버리는 실무 기준과는 다른 공정. 묽힌 뒤 well을 떠날 때까지 최대 {max(rp):.0f}초 (1채널 판은 4.3~5.7분)")
+            issue("info", "contact", f"TrypLE 노출 {min(ex) / 60:.1f}~{max(ex) / 60:.1f}분. 새 well의 TrypLE 잔량 {max(x['tryple_pct'] for x in seeds):.1f}%(다음 배지 교체까지). 예상 파종 밀도 {min(x['dens'] for x in seeds):,.0f}~{max(x['dens'] for x in seeds):,.0f} cells/cm² (가정: 세포가 전부 떨어지고 고르게 섞임, 계수 없음)")
     issue("info", "model", "시간은 Flex 판과 같은 식으로 추정해 채널 수 차이만 본 것. STAR의 실제 속도가 아님. 덱 배치는 도식")
     summary = dict(dur=math.ceil(t), tips=tips_used, media_left=round(stock["media"]), bad=sum(i["level"] == "bad" for i in issues), warn=sum(i["level"] == "warn" for i in issues),
-                   dry_max=round(max(s["dry_max"] for s in wells.values())), tryple=[round(x) for x in ex], dissoc="EDTA" if CL else "TrypLE", seeds=[], ex=ex)
+                   dry_max=round(max(s["dry_max"] for s in wells.values())), tryple=[round(x) for x in ex], dissoc=DN, seeds=[] if CL else seeds, ex=ex)
     for i in issues: i["t"] = min(i["t"], math.floor(t))
-    code = (HERE / ("hamilton/cluster_passage_star.py" if CL else "hamilton/media_change_star.py")).read_text(encoding="utf-8")
-    return dict(id=sc["id"], title=sc["title"], params=dict(mode="passage_cluster" if CL else "media_change", media_stock_ml=sc.get("media_stock_ml", 120), n_plates=sc["n_plates"]), labware=list(lab.values()), events=events, issues=issues, summary=summary, failed=False, code=code)
+    code = (HERE / ("hamilton/cluster_passage_star.py" if CL else "hamilton/single_passage_star.py" if SG else "hamilton/media_change_star.py")).read_text(encoding="utf-8")
+    return dict(id=sc["id"], title=sc["title"], params=dict(mode="passage_cluster" if CL else "passage" if SG else "media_change", media_stock_ml=sc.get("media_stock_ml", 120), n_plates=sc["n_plates"]), labware=list(lab.values()), events=events, issues=issues, summary=summary, failed=False, code=code)
 
 
 SCENARIOS = [
@@ -178,6 +191,7 @@ SCENARIOS = [
     dict(id="star_mc4", title="Hamilton STAR 2채널 · 배지 교체 · plate 4개 · 한 열씩", n_plates=4, order="column"),
     dict(id="star_mc4_batch", title="Hamilton STAR 2채널 · 배지 교체 · plate 4개 · 전부 빼고 나서 넣기", n_plates=4, order="batch"),
     dict(id="star_pc", title="Hamilton STAR 8채널 · cluster 계대 (EDTA, 원심분리 없음) · 6 well, 한 열씩 · 팁 교체 없음", mode="cluster", n_plates=1, order="column", target_min=4, window=(2, 5)),
+    dict(id="star_ps", title="Hamilton STAR 8채널 · single cell 계대 (TrypLE 희석, 원심분리 없음) · 6 well, 한 열씩 · 팁 교체 없음", mode="single", n_plates=1, order="column", target_min=5, window=(4, 6)),
 ]
 
 if __name__ == "__main__":
@@ -185,7 +199,7 @@ if __name__ == "__main__":
     d["scenarios"] = [s for s in d["scenarios"] if not s["id"].startswith("star_")]
     flex = {s["id"]: s["summary"] for s in d["scenarios"]}
     for sc in SCENARIOS:
-        if sc.get("mode") == "cluster":           # 1차: 대기 없이 돌려 EDTA 주기(D)와 수확 주기(H)를 얻고, 2차: 접촉 시간이 목표가 되도록 대기를 정한다
+        if sc.get("mode") in ("cluster", "single"):   # 1차: 대기 없이 돌려 EDTA 주기(D)와 수확 주기(H)를 얻고, 2차: 접촉 시간이 목표가 되도록 대기를 정한다
             r0 = run(sc); ws = [e for e in r0["events"] if e["k"] == "disp" and e.get("lw") == "plate1"]
             first = lambda w, pred: next(e["t"] for e in ws if e["w"] == w and pred(e))
             D = first("A2", lambda e: e["s"]["tr"] > 0) - first("A1", lambda e: e["s"]["tr"] > 0)
